@@ -46,7 +46,7 @@ struct UsageView: View {
                     .frame(maxWidth: .infinity, minHeight: 100)
                 case .inaccessible:
                     Text("Can’t read Codex sessions").font(.title3.bold())
-                    Text("Choose the local sessions folder or its Codex home folder. Access is read-only.")
+                    Text("Choose the sessions folder and optionally archived_sessions. Access is read-only.")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Button("Choose Folder…", action: state.chooseFolder).buttonStyle(.borderedProminent)
                 case .ready, .disconnected:
@@ -101,7 +101,7 @@ struct UsageView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     if data.partial {
                         Text(
-                            "Some logs are incomplete or start with inherited usage. Only identifiable changes are counted."
+                            "Some logs are incomplete, exceed safety limits, or start with inherited usage. Only identifiable changes are counted."
                         )
                     }
                     if let coverage = data.coverage {

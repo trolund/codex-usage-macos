@@ -2,13 +2,32 @@ import AppKit
 import ServiceManagement
 import SwiftUI
 
+enum SessionFolderPolicy {
+    static let names = ["sessions", "archived_sessions"]
+
+    static func accepts(_ url: URL) -> Bool {
+        url.isFileURL && names.contains(url.lastPathComponent)
+    }
+
+    static func validate(_ url: URL) throws {
+        guard accepts(url) else {
+            throw NSError(
+                domain: "CodexUsage", code: 1,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Select only the sessions or archived_sessions directory, not its parent."
+                ])
+        }
+    }
+}
+
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSOpenSavePanelDelegate {
     private let state = PanelState()
     private let popover = NSPopover()
     private var item: NSStatusItem!
     private var observer: UsageObserver?
-    private var folder: URL?
+    private var folders: [URL] = []
     private let bookmark = "sessionDirectory"
     private var generation = 0
     private var escapeMonitor: Any?
@@ -48,25 +67,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         generation += 1
         let current = generation
         observer?.stop()
-        folder?.stopAccessingSecurityScopedResource()
-        folder = nil
+        releaseFolders()
         show(Snapshot())
         let roots: [URL]
-        if let data = UserDefaults.standard.data(forKey: bookmark) {
-            var stale = false
-            guard
-                let url = try? URL(
-                    resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI],
-                    relativeTo: nil, bookmarkDataIsStale: &stale),
-                url.startAccessingSecurityScopedResource()
-            else {
+        if UserDefaults.standard.object(forKey: bookmark) != nil {
+            // Migrate old single-folder bookmarks only if they already grant a session directory.
+            let defaults = UserDefaults.standard
+            let saved =
+                defaults.array(forKey: bookmark) as? [Data]
+                ?? defaults.data(forKey: bookmark).map { [$0] } ?? []
+            guard !saved.isEmpty, saved.count <= SessionFolderPolicy.names.count else {
+                defaults.removeObject(forKey: bookmark)
                 inaccessible()
                 return
             }
-            folder = url
-            if stale { try? remember(url) }
-            let children = sessionFolders(in: url)
-            roots = FileManager.default.fileExists(atPath: children[0].path) ? children : [url]
+            var needsRefresh = defaults.data(forKey: bookmark) != nil
+            for data in saved {
+                var stale = false
+                guard
+                    let url = try? URL(
+                        resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI],
+                        relativeTo: nil, bookmarkDataIsStale: &stale),
+                    SessionFolderPolicy.accepts(url), url.startAccessingSecurityScopedResource()
+                else {
+                    releaseFolders()
+                    defaults.removeObject(forKey: bookmark)
+                    inaccessible()
+                    return
+                }
+                folders.append(url)
+                needsRefresh = needsRefresh || stale
+            }
+            if needsRefresh { try? remember(folders) }
+            roots = folders
         } else {
             // FileManager's home points at the app container when sandboxed.
             guard let directory = getpwuid(getuid())?.pointee.pw_dir else {
@@ -86,7 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func sessionFolders(in url: URL) -> [URL] {
-        ["sessions", "archived_sessions"].map { url.appendingPathComponent($0, isDirectory: true) }
+        SessionFolderPolicy.names.map { url.appendingPathComponent($0, isDirectory: true) }
     }
 
     private func inaccessible() {
@@ -136,11 +169,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.contentViewController = nil
     }
 
-    private func remember(_ url: URL) throws {
-        let data = try url.bookmarkData(
-            options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
-            includingResourceValuesForKeys: nil, relativeTo: nil)
+    private func releaseFolders() {
+        for url in folders { url.stopAccessingSecurityScopedResource() }
+        folders.removeAll()
+    }
+
+    private func remember(_ urls: [URL]) throws {
+        guard !urls.isEmpty, urls.count <= SessionFolderPolicy.names.count else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        let data = try urls.map { url in
+            try SessionFolderPolicy.validate(url)
+            // Validate the directory itself; never grant a bookmark to a symlink.
+            close(try SessionFile.openDirectory(url))
+            return try url.bookmarkData(
+                options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+                includingResourceValuesForKeys: nil, relativeTo: nil)
+        }
         UserDefaults.standard.set(data, forKey: bookmark)
+    }
+
+    func panel(_ sender: Any, validate url: URL) throws {
+        try SessionFolderPolicy.validate(url)
     }
 
     private func chooseFolder() {
@@ -149,11 +199,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.showsHiddenFiles = true
+        panel.allowsMultipleSelection = true
+        panel.resolvesAliases = false
+        panel.delegate = self
         panel.prompt = "Observe"
-        panel.message = "Choose your Codex home or sessions folder for read-only monitoring."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        panel.message =
+            "Choose sessions and optionally archived_sessions for read-only monitoring. Do not select the Codex home folder."
+        guard panel.runModal() == .OK else { return }
         do {
-            try remember(url)
+            try remember(panel.urls)
             connect()
         } catch { NSApp.presentError(error) }
     }
@@ -172,7 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         observer?.stop()
-        folder?.stopAccessingSecurityScopedResource()
+        releaseFolders()
     }
 
 }

@@ -1,11 +1,17 @@
 import AppKit
+import ImageIO
 
 @main
 enum MakeIcon {
     static func main() throws {
-        let directory = URL(fileURLWithPath: CommandLine.arguments[1])
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        for size in [16, 32, 128, 256, 512] {
+        guard CommandLine.arguments.count == 2 else { throw CocoaError(.fileWriteInvalidFileName) }
+        let file = URL(fileURLWithPath: CommandLine.arguments[1])
+        let sizes = [16, 32, 128, 256, 512]
+        guard
+            let destination = CGImageDestinationCreateWithURL(
+                file as CFURL, "com.apple.icns" as CFString, sizes.count * 2, nil)
+        else { throw CocoaError(.fileWriteUnknown) }
+        for size in sizes {
             for scale in [1, 2] {
                 let pixels = size * scale
                 let bitmap = NSBitmapImageRep(
@@ -31,10 +37,15 @@ enum MakeIcon {
                 box.fill(using: .sourceAtop)
                 graphics.cgContext.endTransparencyLayer()
                 NSGraphicsContext.restoreGraphicsState()
-                let suffix = scale == 1 ? "" : "@2x"
-                let file = directory.appendingPathComponent("icon_\(size)x\(size)\(suffix).png")
-                try bitmap.representation(using: .png, properties: [:])!.write(to: file)
+                guard let image = bitmap.cgImage else { throw CocoaError(.fileWriteUnknown) }
+                // DPI distinguishes standard and Retina representations of the same pixel size.
+                let properties = [kCGImagePropertyDPIWidth: 72 * scale, kCGImagePropertyDPIHeight: 72 * scale]
+                CGImageDestinationAddImage(destination, image, properties as CFDictionary)
             }
         }
+        guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+            CGImageSourceGetCount(source) == sizes.count * 2
+        else { throw CocoaError(.fileWriteUnknown) }
     }
 }

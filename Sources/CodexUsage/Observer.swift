@@ -2,6 +2,7 @@ import CoreServices
 import Foundation
 
 private final class StreamHandler {
+    static let maxChanges = 2_048
     let receive: (Set<URL>?) -> Void
     init(_ receive: @escaping (Set<URL>?) -> Void) { self.receive = receive }
 
@@ -20,7 +21,13 @@ private final class StreamHandler {
                 return
             }
             let url = URL(fileURLWithPath: String(cString: names[i]), isDirectory: false)
-            if UsageIndex.isRollout(url) { changes.insert(url) }
+            if UsageIndex.isRollout(url) {
+                changes.insert(url)
+                if changes.count > StreamHandler.maxChanges {
+                    handler.receive(nil)
+                    return
+                }
+            }
         }
         if !changes.isEmpty { handler.receive(changes) }
     }
@@ -31,7 +38,7 @@ final class UsageObserver {
     private let publish: (Snapshot) -> Void
     private var index: UsageIndex
     private var stream: FSEventStreamRef?
-    private var writes: [URL: (identity: UInt64, source: DispatchSourceFileSystemObject)] = [:]
+    private var writes: [URL: (identity: FileIdentity, source: DispatchSourceFileSystemObject)] = [:]
     private var timer: DispatchSourceTimer?
     private var scheduled = false
     private var changed = Set<URL>()
@@ -50,14 +57,7 @@ final class UsageObserver {
             guard !self.stopped else { return }
             self.startStream()
             self.refresh(rebuild: true)
-            let clock = DispatchSource.makeTimerSource(queue: self.queue)
-            let next = Snapshot.minute(Date()).addingTimeInterval(60)
-            clock.schedule(
-                wallDeadline: .now() + max(0, next.timeIntervalSinceNow), repeating: 60, leeway: .milliseconds(200)
-            )
-            clock.setEventHandler { [weak self] in self?.enqueue([]) }
-            self.timer = clock
-            clock.resume()
+            self.configureTimer()
         }
     }
 
@@ -74,9 +74,31 @@ final class UsageObserver {
             guard !self.stopped else { return }
             self.closeStream()
             self.startStream()
+            self.configureTimer()
             self.index = UsageIndex(roots: self.index.roots)
             self.enqueue(nil)
         }
+    }
+
+    private func configureTimer() {
+        timer?.cancel()
+        let clock = DispatchSource.makeTimerSource(queue: queue)
+        if stream == nil {
+            // FSEvents can be unavailable (for example, in restricted environments).
+            // Reconcile on a slower, bounded schedule rather than displaying stale data indefinitely.
+            clock.schedule(deadline: .now() + 2, repeating: 10, leeway: .milliseconds(200))
+        } else {
+            let next = Snapshot.minute(Date()).addingTimeInterval(60)
+            clock.schedule(
+                wallDeadline: .now() + max(0, next.timeIntervalSinceNow), repeating: 60, leeway: .milliseconds(200)
+            )
+        }
+        clock.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.enqueue(self.stream == nil ? nil : [])
+        }
+        timer = clock
+        clock.resume()
     }
 
     private func startStream() {
@@ -110,8 +132,13 @@ final class UsageObserver {
             writes[url] = nil
         }
         for (url, identity) in active where writes[url] == nil {
-            let fd = open(url.path, O_EVTONLY | O_CLOEXEC | O_NOFOLLOW)
-            guard fd >= 0 else { continue }
+            guard let opened = try? SessionFile.open(url, within: index.roots) else { continue }
+            let fd = opened.descriptor
+            guard opened.identity == identity else {
+                close(fd)
+                enqueue([url])
+                continue
+            }
             let source = DispatchSource.makeFileSystemObjectSource(
                 fileDescriptor: fd, eventMask: [.write, .rename, .delete, .revoke], queue: queue)
             source.setEventHandler { [weak self] in self?.enqueue([url]) }
@@ -134,7 +161,12 @@ final class UsageObserver {
 
     private func enqueue(_ urls: Set<URL>?) {
         guard !stopped else { return }
-        if let urls { changed.formUnion(urls) } else { rescan = true }
+        if let urls, !rescan, changed.count + urls.count <= StreamHandler.maxChanges {
+            changed.formUnion(urls)
+        } else if urls == nil || !rescan {
+            changed.removeAll()
+            rescan = true
+        }
         guard !scheduled else { return }
         scheduled = true
         queue.asyncAfter(deadline: max(.now() + 0.1, lastPublish + 1)) {
@@ -156,11 +188,12 @@ final class UsageObserver {
         } else if rebuild {
             index.scan(since: cutoff)
         } else {
-            for url in changed { index.update(url, since: cutoff) }
+            index.update(changed, since: cutoff)
         }
-        if rebuild || !changed.isEmpty || writes.isEmpty { observeActiveFiles() }
+        let refreshWatches = rebuild || !changed.isEmpty || writes.isEmpty
         rescan = false
         changed.removeAll()
+        if refreshWatches { observeActiveFiles() }
         var snapshot = index.snapshot(now: Date(), calendar: calendar)
         if stream == nil && snapshot.status == .ready { snapshot.status = .disconnected }
         lastPublish = .now()

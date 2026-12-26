@@ -2,7 +2,7 @@
 
 Hover over the robot in your Mac’s menu bar to see today’s Codex token count and estimated API cost in USD. Click it for a live chart and a breakdown of input, cached input, output and sessions.
 
-**Local and read-only.** No API key, network requests or extra Codex calls. [Install on another Mac](#install-on-another-mac) · [First launch](#first-launch) · [Troubleshooting](#troubleshooting)
+**Local and read-only.** No API key, network requests or extra Codex calls. [Installation guide](#installation-guide) · [First launch](#first-launch) · [Troubleshooting](#troubleshooting)
 
 <p align="center">
   <img src="docs/screenshots/hour.png" alt="Light mode with a minute-by-minute graph for the last hour and today’s usage below" width="46%">
@@ -11,7 +11,7 @@ Hover over the robot in your Mac’s menu bar to see today’s Codex token count
 
 The screenshots show sample data. **1 hour** and **Today** change the graph. The headline and **Today’s usage** always cover local midnight through now.
 
-## Install on another Mac
+## Installation guide
 
 You’ll need macOS 13 or later, a Swift 5.9 or newer toolchain, and access to this private repository. Install a compatible version of Xcode and open it once to finish setup. The installer builds and signs the app on your Mac without an Apple Developer membership or administrator privileges.
 
@@ -37,7 +37,7 @@ gh repo clone trolund/codex-usage-macos && cd codex-usage-macos && bash install.
 ## First launch
 
 1. Look for the robot in the menu bar. Codex Usage has no Dock icon. Hover for a summary or click to open the popover.
-2. The app checks the default Codex folders automatically. If prompted, click **Choose Folder…**, press **Shift-Command-G**, enter `~/.codex/sessions` and select **Observe**. For a custom location, choose your Codex home folder containing `sessions`.
+2. The app checks the default Codex folders automatically. If prompted, click **Choose Folder…**, press **Shift-Command-G**, enter `~/.codex/sessions` and select **Observe**. For a custom location, select the `sessions` and optionally `archived_sessions` folders themselves (use Command-click to select both if present). Never select the Codex home directory.
 3. To start automatically after signing in, open the gear menu and enable **Launch at Login**. Approve it in System Settings if macOS asks.
 
 Press Escape to dismiss the popover. To reopen the app after quitting, use Spotlight or run `open "$HOME/Applications/Codex Usage.app"`.
@@ -64,11 +64,11 @@ Quit via **Gear → Quit Codex Usage**. In Finder press **Shift-Command-G** and 
 
 ## Data and privacy
 
-The signed app runs in the macOS App Sandbox without a network entitlement. It reads local Codex rollout logs under `~/.codex/sessions` and `~/.codex/archived_sessions`. It never invokes Codex, installs hooks, edits logs, sends telemetry or queries an account. macOS can request folder access. If the default scan fails, choose the sessions folder. For a custom Codex home, choose its parent folder containing both session directories.
+The signed app runs in the macOS App Sandbox without a network entitlement. It reads local Codex rollout logs under `~/.codex/sessions` and `~/.codex/archived_sessions`. It never invokes Codex, installs hooks, edits logs, sends telemetry or queries an account. macOS can request folder access. If the default scan fails, choose the sessions folder. For a custom Codex home, select the session directories themselves, not the parent directory that may contain credentials. Existing bookmarks for a parent directory are discarded and must be reselected.
 
-A selected folder is remembered with a read-only security-scoped bookmark. The app retains session identities, file positions, model metadata and per-minute totals in memory. It discards raw records after parsing and rebuilds on launch. Quitting stops observation. A missing log cannot be reconstructed, so local totals may differ from account-wide reports.
+Each selected session folder is remembered with a read-only security-scoped bookmark. Files must be regular files opened read-only without following symbolic links; the app validates identity and size on the opened descriptor. The app retains session identities, file positions, model metadata and per-minute totals in memory. It discards raw records after parsing and rebuilds on launch. Quitting stops observation. A missing log cannot be reconstructed, so local totals may differ from account-wide reports.
 
-FSEvents discovers file changes. Direct write notifications cover the 64 most recently modified indexed logs to handle continuously open writers. Other logs rely on FSEvents and can update later. A serial worker reads appended bytes in bounded blocks, skips individual lines over 2 MiB with a partial-data warning and publishes at most once per second during ordinary updates. A minute timer rolls the graph forward without rescanning the history. Rescan manually if the watcher reports an error.
+FSEvents discovers file changes. Direct write notifications cover the 64 most recently modified indexed logs to handle continuously open writers. Other logs rely on FSEvents and can update later. A serial worker reads appended bytes in bounded blocks, skips individual lines over 2 MiB with a partial-data warning and publishes at most once per second during ordinary updates. To bound resource consumption, a scan visits at most 100,000 directory entries, tracks at most 2,048 rollout files and 200,000 minute buckets, reads at most 512 MiB per file and 1 GiB per refresh batch. Exceeding these limits, invalid token sums, malformed records or timestamps more than five minutes in the future marks the history partial. Rescan manually to retry omitted files. A minute timer rolls the graph forward without rescanning the history. If FSEvents cannot start, the watcher shows its offline state and falls back to bounded reconciliation after two seconds, then every ten seconds. Retry manually to reconnect live discovery.
 
 Desktop, CLI, IDE and subagent clients are supported when they emit the expected session metadata, model context and cumulative token counters. The automated suite exercises synthetic client records. Independently validate a client version against its logs before relying on its totals. Parent and child sessions are treated as independent streams apart from identifiable inherited history. A client that aggregates child work into a parent without marking it can produce double counting.
 
@@ -85,7 +85,13 @@ open "dist/Codex Usage.app"
 
 The build script creates an app for the host architecture, generates the robot icon, applies the sandbox entitlements and verifies the local ad hoc signature. Use the bundle to test sandbox permissions and login registration. Running the bare Swift package executable skips packaging.
 
-For distribution, supply an installed Developer ID Application identity as the first argument to the build script. Verify the bundle identifier and entitlement requirements for the signing team. Submit the signed bundle to Apple for notarization and staple the ticket before distribution. The local ad hoc build is intended for use on the build Mac.
+For distribution, use an installed Developer ID Application signing identity and an Apple notarization keychain profile. Create the profile locally with `xcrun notarytool store-credentials` (do not put credentials in this repository), then run:
+
+```sh
+./release-app.sh "Developer ID Application: NAME (TEAMID)" my-notary-profile
+```
+
+This produces `dist/Codex Usage-notarized.zip` only after a clean signed build, successful notarization, stapling, signature verification and Gatekeeper assessment. Verify the bundle identifier and entitlement requirements for your signing team. The local ad hoc build is intended for use on the build Mac and does not require an Apple Developer membership.
 
 ## Maintenance
 

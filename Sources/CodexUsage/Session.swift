@@ -39,7 +39,12 @@ struct Session {
     private(set) var buckets: [Date: Usage] = [:]
     var partial = false
 
-    mutating func ingest(_ line: Data, since cutoff: Date) {
+    // Bound the retained metadata and minute buckets independently of JSON line size.
+    static let maxBuckets = 2_000
+    static let maxMetadataBytes = 256
+    static let futureTolerance: TimeInterval = 5 * 60
+
+    mutating func ingest(_ line: Data, since cutoff: Date, now: Date = Date()) {
         // Avoid decoding conversation, tool output and other large unrelated payloads.
         let header = line.prefix(256)
         if header.containsText("\"response_item\"") { return }
@@ -49,7 +54,10 @@ struct Session {
             let payload = record.payload
             switch record.type {
             case "session_meta":
-                guard let identifier = payload.id, !identifier.isEmpty else {
+                guard let identifier = payload.id, !identifier.isEmpty,
+                    identifier.utf8.count <= Self.maxMetadataBytes,
+                    (payload.modelProvider?.utf8.count ?? 0) <= Self.maxMetadataBytes
+                else {
                     partial = true
                     return
                 }
@@ -57,15 +65,21 @@ struct Session {
                     partial = true
                     return
                 }
+                let start = try Self.timestamp(record.timestamp, now: now)
                 id = identifier
                 provider = payload.modelProvider
                 inherited = payload.forkedFromID != nil || payload.parentThreadID != nil
-                started = try Self.timestamp(record.timestamp)
+                started = start
             case "turn_context":
+                guard (payload.model?.utf8.count ?? 0) <= Self.maxMetadataBytes else {
+                    model = nil
+                    partial = true
+                    return
+                }
                 model = payload.model
             case "event_msg" where payload.type == "token_count":
                 guard let info = payload.info else { return }  // Rate-limit-only notification.
-                let time = try Self.timestamp(record.timestamp)
+                let time = try Self.timestamp(record.timestamp, now: now)
                 if inherited, let started, time < started { return }
                 recordUsage(info, at: time, since: cutoff)
             case "compacted", "response_item", "event_msg":
@@ -78,9 +92,12 @@ struct Session {
         }
     }
 
-    private static func timestamp(_ text: String?) throws -> Date {
+    private static func timestamp(_ text: String?, now: Date) throws -> Date {
         let value = text ?? ""
-        return try Date.ISO8601FormatStyle(includingFractionalSeconds: value.contains(".")).parse(value)
+        guard value.utf8.count <= 64 else { throw CocoaError(.formatting) }
+        let date = try Date.ISO8601FormatStyle(includingFractionalSeconds: value.contains(".")).parse(value)
+        guard date <= now.addingTimeInterval(futureTolerance) else { throw CocoaError(.formatting) }
+        return date
     }
 
     private mutating func recordUsage(_ info: Record.Info, at time: Date, since cutoff: Date) {
@@ -117,7 +134,12 @@ struct Session {
             usage.cost = cost
             usage.priced = delta.total
         }
-        buckets[Snapshot.minute(time), default: Usage()].add(usage)
+        let minute = Snapshot.minute(time)
+        guard buckets[minute] != nil || buckets.count < Self.maxBuckets else {
+            partial = true
+            return
+        }
+        if !buckets[minute, default: Usage()].add(usage) { partial = true }
     }
 }
 

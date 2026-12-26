@@ -86,21 +86,41 @@ struct Usage {
     var priced = 0
     var cost = 0.0
     var last: Date?
-    var total: Int { input + output }
+    var total: Int { input.addingReportingOverflow(output).overflow ? Int.max : input + output }
 
-    mutating func add(_ other: Usage) {
-        input += other.input
-        cached += other.cached
-        output += other.output
-        priced += other.priced
-        cost += other.cost
+    /// Reject the whole contribution if any sum cannot be represented, keeping categories consistent.
+    @discardableResult
+    mutating func add(_ other: Usage) -> Bool {
+        let (newInput, inputOverflow) = input.addingReportingOverflow(other.input)
+        let (newOutput, outputOverflow) = output.addingReportingOverflow(other.output)
+        let (newCached, cachedOverflow) = cached.addingReportingOverflow(other.cached)
+        let (newPriced, pricedOverflow) = priced.addingReportingOverflow(other.priced)
+        let (total, totalOverflow) = newInput.addingReportingOverflow(newOutput)
+        let newCost = cost + other.cost
+        guard !inputOverflow, !outputOverflow, !cachedOverflow, !pricedOverflow, !totalOverflow,
+            newInput >= 0, newOutput >= 0, newCached >= 0, newCached <= newInput,
+            newPriced >= 0, newPriced <= total, newCost.isFinite, newCost >= 0
+        else { return false }
+        input = newInput
+        output = newOutput
+        cached = newCached
+        priced = newPriced
+        cost = newCost
         if let date = other.last, date > (last ?? .distantPast) { last = date }
+        return true
     }
 }
 
 struct Bucket: Identifiable {
     let id: Date
     var count: Int = 0
+
+    mutating func add(_ amount: Int) -> Bool {
+        let (next, overflow) = count.addingReportingOverflow(amount)
+        guard !overflow, next >= 0 else { return false }
+        count = next
+        return true
+    }
 }
 
 struct Snapshot {
@@ -133,13 +153,18 @@ struct Snapshot {
             self.partial = self.partial || log.partial
             var active = false
             for (time, value) in log.buckets where time <= minute {
-                if time >= first { minutes[Int(time.timeIntervalSince(first) / 60)].count += value.total }
                 if time >= start {
-                    usage.add(value)
-                    if let index = hours.lastIndex(where: { $0.id <= time }) {
-                        hours[index].count += value.total
+                    guard usage.add(value) else {
+                        self.partial = true
+                        continue
+                    }
+                    if let index = hours.lastIndex(where: { $0.id <= time }), !hours[index].add(value.total) {
+                        self.partial = true
                     }
                     active = true
+                }
+                if time >= first, !minutes[Int(time.timeIntervalSince(first) / 60)].add(value.total) {
+                    self.partial = true
                 }
             }
             if active { sessions += 1 }
