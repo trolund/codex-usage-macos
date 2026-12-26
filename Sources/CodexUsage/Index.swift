@@ -5,11 +5,14 @@ private struct Cursor {
     let identity: FileIdentity
     var offset: UInt64 = 0
     var modified = Date.distantPast
-    var session = Session()
+    var session: Session
     private var tailHash: Int?
     private var skipping = false
 
-    init(identity: FileIdentity) { self.identity = identity }
+    init(identity: FileIdentity, rates: [String: Rate]) {
+        self.identity = identity
+        session = Session(rates: rates)
+    }
 
     private func fingerprint(_ file: FileHandle) throws -> Int? {
         guard offset > 0 else { return nil }
@@ -21,7 +24,9 @@ private struct Cursor {
     mutating func update(_ opened: SessionFile, cutoff: Date, budget: inout UInt64) throws {
         let file = FileHandle(fileDescriptor: opened.descriptor, closeOnDealloc: false)
         let size = opened.size
-        if try size < offset || fingerprint(file) != tailHash { self = Cursor(identity: identity) }
+        if try size < offset || fingerprint(file) != tailHash {
+            self = Cursor(identity: identity, rates: session.rates)
+        }
         let remaining = size - offset
         guard remaining <= budget else { throw CocoaError(.fileReadTooLarge) }
         budget -= remaining
@@ -74,6 +79,7 @@ struct IndexLimits {
 /// Confined to the observer's serial queue.
 final class UsageIndex {
     let roots: [URL]
+    let rates: [String: Rate]
     private var files: [URL: Cursor] = [:]
     private var failures = Set<URL>()
     private var accessible = false
@@ -82,7 +88,8 @@ final class UsageIndex {
     private let limits: IndexLimits
     private var bucketCount = 0
 
-    init(roots: [URL], limits: IndexLimits = IndexLimits()) {
+    init(roots: [URL], limits: IndexLimits = IndexLimits(), rates: [String: Rate] = Rate.models) {
+        self.rates = rates
         self.roots = roots.map { URL(fileURLWithPath: SessionFile.canonicalPath($0), isDirectory: true) }
         self.limits = limits
     }
@@ -161,8 +168,9 @@ final class UsageIndex {
             defer { close(opened.descriptor) }
             guard opened.modified >= cutoff else { return }
             guard opened.size <= limits.maxFileBytes else { throw CocoaError(.fileReadTooLarge) }
-            var cursor = existing ?? Cursor(identity: opened.identity)
-            if cursor.identity != opened.identity { cursor = Cursor(identity: opened.identity) }
+            var cursor =
+                existing.flatMap { $0.identity == opened.identity ? $0 : nil }
+                ?? Cursor(identity: opened.identity, rates: rates)
             try cursor.update(opened, cutoff: cutoff, budget: &budget)
             guard cursor.session.buckets.count <= limits.maxBuckets - bucketCount else {
                 limited = true

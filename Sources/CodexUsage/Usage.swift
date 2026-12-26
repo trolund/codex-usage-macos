@@ -51,7 +51,7 @@ struct Tokens: Decodable, Equatable {
 
 // USD per million text tokens, Standard, 2026-12-25.
 // https://developers.openai.com/api/docs/pricing/
-struct Rate {
+struct Rate: Codable, Equatable {
     let input: Double
     let cached: Double
     let output: Double

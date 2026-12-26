@@ -51,6 +51,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSO
         }
         state.retry = { [weak self] in self?.connect() }
         state.toggleLogin = { [weak self] in self?.toggleLogin() }
+        state.rateUpdates.onChange = { [weak self] in self?.connect() }
+        state.rateUpdates.schedule()
         let center = NotificationCenter.default
         for name in [
             NSNotification.Name.NSSystemTimeZoneDidChange, .NSSystemClockDidChange, .NSCalendarDayChanged,
@@ -109,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSO
             let home = URL(fileURLWithPath: String(cString: directory), isDirectory: true)
             roots = sessionFolders(in: home.appendingPathComponent(".codex"))
         }
-        observer = UsageObserver(roots: roots) { [weak self] snapshot in
+        observer = UsageObserver(roots: roots, rates: state.rateUpdates.models) { [weak self] snapshot in
             DispatchQueue.main.async {
                 guard let self, self.generation == current else { return }
                 self.show(snapshot)

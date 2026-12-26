@@ -1,7 +1,9 @@
 import Charts
 import SwiftUI
 
+@MainActor
 final class PanelState: ObservableObject {
+    let rateUpdates = RateUpdates()
     @Published var snapshot = Snapshot()
     @Published var loginEnabled = false
     @Published var loginMessage: String?
@@ -35,7 +37,7 @@ struct UsageView: View {
                 settings
             }
             if rates {
-                RateDetails()
+                RateDetails(updates: state.rateUpdates)
             } else {
                 switch data.status {
                 case .reading:
@@ -232,10 +234,12 @@ private struct ActivityChart: View {
     private func clock(_ date: Date) -> String { date.formatted(date: .omitted, time: .shortened) }
 }
 
-private struct RateDetails: View {
+struct RateDetails: View {
+    @ObservedObject var updates: RateUpdates
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("USD per million text tokens · Dec 25, 2026").foregroundStyle(.secondary)
+            Text("USD per million text tokens").foregroundStyle(.secondary)
             Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 6) {
                 GridRow {
                     Text("Model").gridColumnAlignment(.leading)
@@ -243,8 +247,8 @@ private struct RateDetails: View {
                     Text("Cached")
                     Text("Output")
                 }.fontWeight(.medium)
-                ForEach(Rate.models.keys.sorted(), id: \.self) { name in
-                    if let rate = Rate.models[name] {
+                ForEach(updates.models.keys.sorted(), id: \.self) { name in
+                    if let rate = updates.models[name] {
                         GridRow {
                             Text(name)
                             Text(rate.input.formatted())
@@ -254,6 +258,25 @@ private struct RateDetails: View {
                     }
                 }
             }.font(.callout)
+            Divider()
+            Toggle("Update daily from OpenAI", isOn: Binding(get: { updates.enabled }, set: updates.setEnabled))
+            HStack {
+                if let checked = updates.table?.checked {
+                    Text("Checked \(checked.formatted(date: .abbreviated, time: .shortened))")
+                } else {
+                    Text("Bundled rates · Dec 25, 2026")
+                }
+                Spacer()
+                if updates.enabled {
+                    Button(updates.checking ? "Checking…" : "Check Now") { updates.schedule(force: true) }
+                        .disabled(updates.checking)
+                }
+            }.font(.callout)
+            if updates.enabled && updates.failed && !updates.checking {
+                Text("Couldn’t update. Keeping the rates shown above.").foregroundStyle(.secondary)
+            }
+            Text("Only the public pricing page is requested. Session data stays on this Mac.")
+                .font(.caption).foregroundStyle(.secondary)
             Divider()
             Text(
                 "Above 272k input tokens per request, applicable models use 2× input and cached rates and 1.5× output rates."

@@ -47,8 +47,8 @@ final class UsageObserver {
     private var lastPublish = DispatchTime.now()
     private var stopped = false
 
-    init(roots: [URL], publish: @escaping (Snapshot) -> Void) {
-        index = UsageIndex(roots: roots)
+    init(roots: [URL], rates: [String: Rate] = Rate.models, publish: @escaping (Snapshot) -> Void) {
+        index = UsageIndex(roots: roots, rates: rates)
         self.publish = publish
     }
 
@@ -75,7 +75,7 @@ final class UsageObserver {
             self.closeStream()
             self.startStream()
             self.configureTimer()
-            self.index = UsageIndex(roots: self.index.roots)
+            self.index = UsageIndex(roots: self.index.roots, rates: self.index.rates)
             self.enqueue(nil)
         }
     }
@@ -182,7 +182,7 @@ final class UsageObserver {
         let cutoff = Snapshot.cutoff(now, calendar: calendar)
         let today = calendar.startOfDay(for: now)
         if day != today {
-            if day != nil { index = UsageIndex(roots: index.roots) }
+            if day != nil { index = UsageIndex(roots: index.roots, rates: index.rates) }
             day = today
             index.scan(since: cutoff)
         } else if rebuild {

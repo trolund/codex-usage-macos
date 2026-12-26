@@ -2,7 +2,7 @@
 
 Hover over the robot in your Mac’s menu bar to see today’s Codex token count and estimated API cost in USD. Click it for a live chart and a breakdown of input, cached input, output and sessions.
 
-**Local and read-only.** No API key, network requests or extra Codex calls. [Installation guide](#installation-guide) · [First launch](#first-launch) · [Troubleshooting](#troubleshooting)
+**Local and read-only.** Works offline without an API key or extra Codex calls. [Daily price checks](#automatic-rate-updates) are optional and off by default. [Installation guide](#installation-guide) · [First launch](#first-launch) · [Troubleshooting](#troubleshooting)
 
 <p align="center">
   <img src="docs/screenshots/hour.png" alt="Light mode with a minute-by-minute graph for the last hour and today’s usage below" width="46%">
@@ -45,8 +45,16 @@ Press Escape to dismiss the popover. To reopen the app after quitting, use Spotl
 ## Reading the numbers
 
 - **1 hour** shows the current minute and the previous 59 minutes. **Today** shows hourly totals since midnight. Hover over a bar for its start time and token count.
-- **API equivalent** estimates what the recorded requests would cost at Standard API rates. Your actual bill depends on your plan, credits and speed. Click **Standard API rates** to see the bundled prices.
+- **API equivalent** estimates what the recorded requests would cost at Standard API rates. Your actual bill depends on your plan, credits and speed. Click **Standard API rates** to see the prices in use.
 - **Partial session history** means some logs were incomplete or had an ambiguous starting count. **Priced subtotal** covers only requests with a known price. Expand the disclosure for details.
+
+## Automatic rate updates
+
+Open **Gear → API Rates…** and enable **Update daily from OpenAI**. The first check runs immediately. The app checks again every 24 hours while running or on the next launch if overdue. **Check Now** starts a manual refresh.
+
+The app downloads [OpenAI’s public pricing page](https://developers.openai.com/api/docs/pricing.md) over HTTPS. It sends no session data, model names or credentials. A successful check saves the rates and check time locally. If prices change, the app recalculates today's estimate using the new rates for the entire day.
+
+If offline or unable to verify the complete Standard table, the app keeps the last successful rates or uses bundled prices if no check has succeeded. Turning updates off stops requests and keeps those prices available offline. New models and changes to how long requests are priced require an app update.
 
 ## Troubleshooting
 
@@ -64,7 +72,7 @@ Quit via **Gear → Quit Codex Usage**. In Finder press **Shift-Command-G** and 
 
 ## Data and privacy
 
-The signed app runs in the macOS App Sandbox without a network entitlement. It reads local Codex rollout logs under `~/.codex/sessions` and `~/.codex/archived_sessions`. It never invokes Codex, installs hooks, edits logs, sends telemetry or queries an account. macOS can request folder access. If the default scan fails, choose the sessions folder. For a custom Codex home, select the session directories themselves, not the parent directory that may contain credentials. Existing bookmarks for a parent directory are discarded and must be reselected.
+The signed app runs in the macOS App Sandbox with an outgoing network entitlement for optional price checks. It makes no requests by default. It reads local Codex rollout logs under `~/.codex/sessions` and `~/.codex/archived_sessions`. It never invokes Codex, installs hooks, edits logs, sends telemetry or queries an account. macOS can request folder access. If the default scan fails, choose the sessions folder. For a custom Codex home, select the session directories themselves, not the parent directory that may contain credentials. Existing bookmarks for a parent directory are discarded and must be reselected.
 
 Each selected session folder is remembered with a read-only security-scoped bookmark. Files must be regular files opened read-only without following symbolic links; the app validates identity and size on the opened descriptor. The app retains session identities, file positions, model metadata and per-minute totals in memory. It discards raw records after parsing and rebuilds on launch. Quitting stops observation. A missing log cannot be reconstructed, so local totals may differ from account-wide reports.
 

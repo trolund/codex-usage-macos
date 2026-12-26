@@ -30,6 +30,12 @@ private struct Record: Decodable {
 }
 
 struct Session {
+    let rates: [String: Rate]
+
+    init(rates: [String: Rate] = Rate.models) {
+        self.rates = rates
+    }
+
     private(set) var id: String?
     private var provider: String?
     private var model: String?
@@ -128,7 +134,7 @@ struct Session {
         }
         guard delta.total > 0 else { return }
         var usage = Usage(input: delta.input, cached: delta.cached, output: delta.output, last: time)
-        if provider == "openai", let model, let rate = Rate.models[model],
+        if provider == "openai", let model, let rate = rates[model],
             delta == info.lastTokenUsage, let cost = rate.cost(delta)
         {
             usage.cost = cost
